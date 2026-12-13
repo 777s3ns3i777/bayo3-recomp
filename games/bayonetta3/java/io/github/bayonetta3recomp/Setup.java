@@ -169,7 +169,8 @@ final class Setup {
         return Tr.f("no extracted game found. Extract the ExeFS and the RomFS of your Bayonetta 3 (update 1.2.0 "
                 + "installed) with your emulator (Ryujinx: right-click > Extract Data > ExeFS, then RomFS; Eden / "
                 + "yuzu: Dump RomFS > Full, and Dump ExeFS) and copy the folder with exefs and romfs to the phone, "
-                + "for example into %s/dump or Download on the storage the game goes to (%s).", DataCheck.TITLE,
+                + "for example into %s/dump or Download on the storage the game goes to (%s). Or use From NSP files "
+                + "below with your base game and update NSPs and prod.keys.", DataCheck.TITLE,
                 where(c));
     }
 

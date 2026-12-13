@@ -324,7 +324,7 @@ public final class LauncherActivity extends Activity {
         names.addView(title);
         LinearLayout subRow = new LinearLayout(this);
         subRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView sub = Ui.text(this, Tr.t("Static recompilation · Android") + "  ·  " + Report.appVersion(this), 12,
+        TextView sub = Ui.text(this, Tr.t("Static recompilation · Android") + "  ·  " + BuildInfo.TAG, 12,
                 Ui.MUTED, false);
         sub.setLetterSpacing(0.03f);
         subRow.addView(sub);
@@ -897,7 +897,15 @@ public final class LauncherActivity extends Activity {
     // The card: a newer release (Update now), or, right after an update, SET UP again for its new runtime.
     private void showUpdate() {
         if (updateBanner == null || downloading) return;
-        if (update != null) {
+        if (update != null && update.apkUrl == null) {  // upstream is ahead; this fork's builder follows
+            updateTitle.setText("⬆  " + Tr.f("New upstream version: %s", update.tag));
+            updateHow.setText(Tr.f("aoxzh released %1$s. Your NSP build (%2$s) gets it automatically: the fork's "
+                    + "builder merges it with the NSP import within a day, then this card offers Update now. If the "
+                    + "merge needs a hand, GitHub opens an issue in your fork.", update.tag, BuildInfo.TAG));
+            updateNow.setVisibility(View.GONE);
+            updateNotes.setVisibility(View.VISIBLE);
+            updateBanner.wanted = true;
+        } else if (update != null) {
             updateTitle.setText("⬆  " + Tr.f("Update available: %s", update.tag));
             updateHow.setText(Tr.f("Update now downloads the new app (%s MB) and opens the installer. Your game "
                     + "files and saves stay; afterwards tap SET UP again (a few minutes).", update.apkSize / 1000000));
@@ -926,7 +934,7 @@ public final class LauncherActivity extends Activity {
     }
 
     private void updateNow() {
-        if (update == null) {  // SET UP again after an update
+        if (update == null || update.apkUrl == null) {  // SET UP again after an update
             startActivity(new Intent(this, SetupActivity.class));
             return;
         }

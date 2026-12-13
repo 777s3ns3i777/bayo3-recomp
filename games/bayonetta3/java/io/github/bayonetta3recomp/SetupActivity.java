@@ -1,6 +1,7 @@
 package io.github.bayonetta3recomp;
 
 import android.app.Activity;
+import java.io.File;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
@@ -25,6 +26,11 @@ public final class SetupActivity extends Activity {
     private ProgressBar bar;
     private ScrollView logScroll;
     private Setup setup;
+    private NspImport imp;        // the NSP import (NspImport.java), shown instead of the setup while nspMode
+    private boolean nspMode;
+    private TextView nspButton;
+    private LinearLayout nspPanel;
+    private final java.util.Map<String, TextView> nspValues = new java.util.HashMap<>();
 
     private int dp(float v) { return Ui.dp(this, v); }
 
@@ -40,6 +46,15 @@ public final class SetupActivity extends Activity {
         detail.setLineSpacing(dp(3), 1);
         detail.setPadding(0, dp(10), 0, dp(12));
         c.addView(detail);
+        nspPanel = new LinearLayout(this);
+        nspPanel.setOrientation(LinearLayout.VERTICAL);
+        nspPanel.setPadding(0, 0, 0, dp(10));
+        nspRow(NspImport.BASE, Tr.t("Base game"), new String[] {".nsp"});
+        nspRow(NspImport.UPDATE, Tr.t("Update 1.2.0"), new String[] {".nsp"});
+        nspRow(NspImport.KEYS, Tr.t("prod.keys"), new String[] {".keys", ".txt"});
+        nspRow(NspImport.TITLE_KEYS, Tr.t("title.keys (if needed)"), new String[] {".keys", ".txt"});
+        nspPanel.setVisibility(View.GONE);
+        c.addView(nspPanel);
         status = Ui.text(this, "", 15, Ui.TEXT, true);
         c.addView(status);
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -58,8 +73,15 @@ public final class SetupActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.END);
         row.setPadding(0, dp(12), 0, 0);
+        nspButton = Ui.button(this, Tr.t("From NSP files"), false);
+        nspButton.setOnClickListener(v -> {
+            nspMode = !nspMode;
+            show();
+        });
+        row.addView(nspButton);
+        row.addView(new View(this), new LinearLayout.LayoutParams(dp(12), 1));
         TextView back = Ui.button(this, Tr.t("Back"), false);
-        back.setOnClickListener(v -> finish());
+        back.setOnClickListener(v -> back());
         row.addView(back);
         row.addView(new View(this), new LinearLayout.LayoutParams(dp(12), 1));
         action = Ui.button(this, Tr.t("Start setup"), true);
@@ -76,15 +98,149 @@ public final class SetupActivity extends Activity {
         super.onResume();
         setup = Setup.current();
         if (setup != null) setup.listen(() -> ui.post(this::show));
+        imp = NspImport.current();
+        if (imp != null) {
+            imp.listen(() -> ui.post(this::show));
+            if (imp.running) nspMode = true;
+        }
         show();
     }
 
     @Override protected void onPause() {
         super.onPause();
         if (setup != null) setup.listen(null);
+        if (imp != null) imp.listen(null);
+    }
+
+    // One line of the import screen: what, the file in use, Choose (FilePicker, any storage) and Clear.
+    private void nspRow(final String what, final String label, final String[] endings) {
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(0, dp(4), 0, dp(4));
+        TextView l = Ui.text(this, label, 13.5f, Ui.TEXT, true);
+        r.addView(l, new LinearLayout.LayoutParams(dp(150), -2));
+        TextView v = Ui.text(this, "", 12.5f, Ui.MUTED, false);
+        v.setSingleLine(true);
+        v.setEllipsize(android.text.TextUtils.TruncateAt.START);
+        r.addView(v, new LinearLayout.LayoutParams(0, -2, 1));
+        nspValues.put(what, v);
+        TextView choose = Ui.button(this, Tr.t("Choose"), false);
+        choose.setOnClickListener(x -> {
+            if (imp != null && imp.running) return;
+            File start = NspImport.chosen(this, what);
+            if (start == null) start = NspImport.chosen(this, NspImport.BASE);
+            FilePicker.show(this, label, endings, start, f -> {
+                NspImport.choose(this, what, f);
+                show();
+            });
+        });
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+        clp.leftMargin = dp(10);
+        r.addView(choose, clp);
+        TextView clear = Ui.button(this, "✕", false);
+        clear.setOnClickListener(x -> {
+            if (imp != null && imp.running) return;
+            NspImport.choose(this, what, null);
+            show();
+        });
+        LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(-2, -2);
+        xlp.leftMargin = dp(8);
+        r.addView(clear, xlp);
+        nspPanel.addView(r);
+    }
+
+    private void showPicks() {
+        for (java.util.Map.Entry<String, TextView> e : nspValues.entrySet()) {
+            File f = NspImport.chosen(this, e.getKey());
+            boolean there = f != null && f.isFile();
+            e.getValue().setText(there ? f.getAbsolutePath() + "  ·  " + DataCheck.size(f.length())
+                    : f != null ? Tr.t("Missing: ") + f.getAbsolutePath()
+                    : Tr.t("Not chosen · looked for automatically"));
+            e.getValue().setTextColor(there ? Ui.TEXT : f != null ? Ui.RED : Ui.FAINT);
+        }
+    }
+
+    private void back() {
+        if (nspMode) {
+            nspMode = false;
+            show();
+        } else finish();
+    }
+
+    private void actNsp() {
+        if (imp != null && imp.running) {
+            imp.cancel();
+            return;
+        }
+        if (imp != null && imp.ok) {  // the dump is in place: back to the setup, which now finds it
+            nspMode = false;
+            imp = null;
+            show();
+            return;
+        }
+        if (setup != null && setup.running) return;
+        imp = NspImport.start(this);
+        imp.listen(() -> ui.post(this::show));
+        show();
+    }
+
+    private void showNsp() {
+        nspButton.setText(Tr.t("Back to setup"));
+        nspPanel.setVisibility(View.VISIBLE);
+        showPicks();
+        detail.setText(Tr.f("Import from NSP files: choose your own Bayonetta 3 base game NSP, its update 1.2.0 NSP and "
+                + "the prod.keys dumped from your own Switch (Lockpick_RCM), from Internal storage or an SD card; "
+                + "title.keys only if the NSPs carry no tickets. Anything not chosen is looked for in Download, "
+                + "Documents, the switch folder and %1$s/dump. The import decrypts them with your keys and writes exefs "
+                + "and romfs into %2$s, where Start setup then finds them: about 15 GB of free space there (the NSP "
+                + "files can be deleted afterwards). Keep this screen open; if it stops, Import again carries on.",
+                DataCheck.TITLE, NspImport.out(this).getAbsolutePath()));
+        if (imp == null) {
+            status.setText(Tr.t("Ready · Import looks for the files"));
+            status.setTextColor(Ui.TEXT);
+            bar.setIndeterminate(false);
+            bar.setProgress(0);
+            log.setText("");
+            action.setText(Tr.t("Import NSP"));
+            action.setAlpha(setup != null && setup.running ? 0.55f : 1f);
+            return;
+        }
+        synchronized (imp) {
+            StringBuilder b = new StringBuilder();
+            int from = Math.max(0, imp.lines.size() - 60);
+            for (int i = from; i < imp.lines.size(); i++) b.append(imp.lines.get(i)).append('\n');
+            log.setText(b);
+            if (imp.running) {
+                String p = imp.phase;
+                if (imp.total > 0)
+                    p += " · " + DataCheck.size(imp.done) + " / " + DataCheck.size(imp.total);
+                status.setText(p);
+                status.setTextColor(Ui.TEXT);
+                bar.setIndeterminate(imp.total <= 0);
+                if (imp.total > 0) bar.setProgress((int) (1000L * imp.done / imp.total));
+                action.setText(Tr.t("Stop"));
+            } else if (imp.ok) {
+                status.setText(Tr.t("Imported: the game files are ready for the setup"));
+                status.setTextColor(Ui.GREEN);
+                bar.setIndeterminate(false);
+                bar.setProgress(1000);
+                action.setText(Tr.t("Continue to setup"));
+            } else {
+                status.setText(imp.error != null ? imp.error : Tr.t("Stopped"));
+                status.setTextColor(Ui.RED);
+                bar.setIndeterminate(false);
+                action.setText(Tr.t("Import NSP"));
+            }
+            action.setAlpha(1f);
+        }
+        logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
     }
 
     private void act() {
+        if (nspMode) {
+            actNsp();
+            return;
+        }
         if (setup != null && setup.running) {
             setup.cancel();
             return;
@@ -107,6 +263,13 @@ public final class SetupActivity extends Activity {
     }
 
     private void show() {
+        if (nspMode) {
+            showNsp();
+            return;
+        }
+        nspButton.setText(Tr.t("From NSP files"));
+        nspPanel.setVisibility(View.GONE);
+        nspButton.setAlpha(setup != null && setup.running ? 0.55f : 1f);
         String problem = Setup.dumpProblem(this);
         String where = Setup.where(this);
         detail.setText(Tr.f("Copy the exefs and romfs folders you extracted from your own Bayonetta 3 (update 1.2.0) "
@@ -166,7 +329,7 @@ public final class SetupActivity extends Activity {
             return true;
         }
         if (e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_B && e.getAction() == KeyEvent.ACTION_UP) {
-            finish();
+            back();
             return true;
         }
         return super.dispatchKeyEvent(e);

@@ -1,0 +1,130 @@
+# The NSP build (Ernest Green's fork): every day it looks at aoxzh/bayo3-recomp's latest release, merges it into this
+# branch (the NSP import and the other changes stay on top), builds the app's code, puts it into that release's APK in
+# place of the original code and signs it with this fork's own key, then publishes it here as <tag>-nsp.<run>. The app
+# (Updates.java) sees the new release and offers Update now. A push of new code to this branch builds too.
+# If the merge conflicts, an issue is opened here and nothing is published.
+#
+# Needs one secret: B3_KS_PASS (Settings > Secrets and variables > Actions), a long password for the signing key. The
+# first run makes the key (signing/nsp-release.p12, protected by that password) and commits it: keep the password; a
+# new key would mean uninstalling the app once.
+name: nsp-build
+
+on:
+  schedule:
+    - cron: '23 10 * * *'
+  workflow_dispatch:
+  push:
+    branches: [nsp]
+    paths: ['games/bayonetta3/java/**', '.github/nsp/**', '.github/workflows/nsp-build.yml']
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency: nsp-build
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      UPSTREAM: aoxzh/bayo3-recomp
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: nsp
+          fetch-depth: 0
+
+      - name: Upstream release
+        id: up
+        run: |
+          tag=$(gh release view --repo "$UPSTREAM" --json tagName -q .tagName)
+          last=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName -q '.[0].tagName' || true)
+          echo "upstream $tag, last build $last"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "build=$tag-nsp.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [[ "$last" == "$tag-nsp."* ]]; then
+            echo "already built for $tag"; echo "skip=1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge the upstream release
+        if: steps.up.outputs.skip != '1'
+        run: |
+          git config user.name "nsp-builder"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/$UPSTREAM.git"
+          git fetch --quiet upstream --tags
+          tag='${{ steps.up.outputs.tag }}'
+          if git merge-base --is-ancestor "refs/tags/$tag" HEAD; then
+            echo "$tag already merged"
+          elif git merge --no-edit -m "Merge upstream $tag" "refs/tags/$tag"; then
+            git push origin HEAD:nsp
+          else
+            git merge --abort || true
+            title="Upstream $tag needs a manual merge"
+            if [ -z "$(gh issue list --state open --search "$title in:title" --json number -q '.[0].number')" ]; then
+              gh issue create --title "$title" --body "Merging $tag from $UPSTREAM into \`nsp\` conflicts (upstream changed the same lines as the NSP import). Resolve it on the nsp branch; the next run builds it."
+            fi
+            exit 1
+          fi
+
+      - uses: actions/setup-java@v4
+        if: steps.up.outputs.skip != '1'
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Test the NSP import
+        if: steps.up.outputs.skip != '1'
+        run: |
+          pip install --quiet cryptography
+          python3 .github/nsp/gen_test_nsp.py "$RUNNER_TEMP/nsp"
+          mkdir -p "$RUNNER_TEMP/t"
+          javac -d "$RUNNER_TEMP/t" games/bayonetta3/java/io/github/bayonetta3recomp/NspExtract.java \
+            .github/nsp/test/io/github/bayonetta3recomp/NspTest.java
+          java -cp "$RUNNER_TEMP/t" io.github.bayonetta3recomp.NspTest "$RUNNER_TEMP/nsp"
+          diff -r "$RUNNER_TEMP/nsp/expect" "$RUNNER_TEMP/nsp/got"
+
+      - name: Build
+        if: steps.up.outputs.skip != '1'
+        env:
+          KS_PASS: ${{ secrets.B3_KS_PASS }}
+        run: |
+          set -e
+          if [ -z "$KS_PASS" ]; then echo "::error::Add the B3_KS_PASS secret (Settings > Secrets and variables > Actions)"; exit 1; fi
+          tag='${{ steps.up.outputs.tag }}'; build='${{ steps.up.outputs.build }}'
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          bt=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
+          jar=$(ls "$sdk"/platforms/android-*/android.jar | sort -V | tail -1)
+          echo "build-tools $bt, platform $jar"
+          w="$RUNNER_TEMP/w"; mkdir -p "$w/classes" "$w/dex" "$w/up"
+          gh release download "$tag" --repo "$UPSTREAM" --pattern '*-android-arm64.apk' --dir "$w/up"
+          upapk=$(ls "$w"/up/*.apk | head -1)
+          src=games/bayonetta3/java/io/github/bayonetta3recomp
+          sed -i "s|static final String UPSTREAM = \".*\";|static final String UPSTREAM = \"$tag\";|; s|static final String TAG = \".*\";|static final String TAG = \"$build\";|" "$src/BuildInfo.java"
+          javac --release 8 -Xlint:-options -encoding UTF-8 -classpath "$jar" -d "$w/classes" \
+            $(find games/bayonetta3/java -name '*.java')
+          "$bt/d8" --release --min-api 29 --lib "$jar" --output "$w/dex" $(find "$w/classes" -name '*.class')
+          python3 .github/nsp/repack.py "$upapk" "$w/dex/classes.dex" "$w/full.apk"
+          "$bt/zipalign" -f 4 "$w/full.apk" "$w/aligned.apk"
+          ks=signing/nsp-release.p12
+          if [ ! -f "$ks" ]; then
+            mkdir -p signing
+            keytool -genkeypair -noprompt -keystore "$ks" -storetype PKCS12 -alias nsp -storepass "$KS_PASS" \
+              -keypass "$KS_PASS" -keyalg RSA -keysize 3072 -validity 20000 -dname "CN=E.Green"
+            git config user.name "nsp-builder"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add "$ks"; git commit -m "Signing key for the NSP build (password in the B3_KS_PASS secret)"
+            git push origin HEAD:nsp
+          fi
+          out="$w/Bayonetta3Recomp-$build-android-arm64.apk"
+          "$bt/apksigner" sign --ks "$ks" --ks-key-alias nsp --ks-pass env:KS_PASS --out "$out" "$w/aligned.apk"
+          "$bt/apksigner" verify "$out"
+          echo "APK=$out" >> "$GITHUB_ENV"
+
+      - name: Publish
+        if: steps.up.outputs.skip != '1'
+        run: |
+          tag='${{ steps.up.outputs.tag }}'; build='${{ steps.up.outputs.build }}'
+          notes="Bayonetta 3 Recomp $tag (upstream: https://github.com/$UPSTREAM/releases/tag/$tag) with the NSP import: base game + update NSPs and prod.keys chosen from any storage. Built from \`nsp\` at $(git rev-parse --short HEAD). Installs over earlier NSP builds (not over the official APK)."
+          gh release create "$build" "$APK" --target "$(git rev-parse HEAD)" --title "$build" --notes "$notes"
