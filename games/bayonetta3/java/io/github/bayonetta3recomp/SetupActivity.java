@@ -30,6 +30,7 @@ public final class SetupActivity extends Activity {
     private boolean nspMode;
     private TextView nspButton;
     private LinearLayout nspPanel;
+    private ScrollView top;  // the text and the NSP rows: scrolls, so the buttons below always stay on screen
     private final java.util.Map<String, TextView> nspValues = new java.util.HashMap<>();
 
     private int dp(float v) { return Ui.dp(this, v); }
@@ -45,7 +46,9 @@ public final class SetupActivity extends Activity {
         detail = Ui.text(this, "", 13.5f, Ui.MUTED, false);
         detail.setLineSpacing(dp(3), 1);
         detail.setPadding(0, dp(10), 0, dp(12));
-        c.addView(detail);
+        LinearLayout topIn = new LinearLayout(this);
+        topIn.setOrientation(LinearLayout.VERTICAL);
+        topIn.addView(detail);
         nspPanel = new LinearLayout(this);
         nspPanel.setOrientation(LinearLayout.VERTICAL);
         nspPanel.setPadding(0, 0, 0, dp(10));
@@ -54,7 +57,11 @@ public final class SetupActivity extends Activity {
         nspRow(NspImport.KEYS, Tr.t("prod.keys"), new String[] {".keys", ".txt"});
         nspRow(NspImport.TITLE_KEYS, Tr.t("title.keys (if needed)"), new String[] {".keys", ".txt"});
         nspPanel.setVisibility(View.GONE);
-        c.addView(nspPanel);
+        topIn.addView(nspPanel);
+        top = new ScrollView(this);
+        top.setFillViewport(false);
+        top.addView(topIn);
+        c.addView(top, new LinearLayout.LayoutParams(-1, 0, 1));
         status = Ui.text(this, "", 15, Ui.TEXT, true);
         c.addView(status);
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
@@ -184,19 +191,28 @@ public final class SetupActivity extends Activity {
         show();
     }
 
+    private void weights(float topW, float logW) {
+        LinearLayout.LayoutParams t = (LinearLayout.LayoutParams) top.getLayoutParams();
+        LinearLayout.LayoutParams l = (LinearLayout.LayoutParams) logScroll.getLayoutParams();
+        if (t.weight != topW || l.weight != logW) {
+            t.weight = topW;
+            l.weight = logW;
+            top.setLayoutParams(t);
+            logScroll.setLayoutParams(l);
+        }
+    }
+
     private void showNsp() {
         nspButton.setText(Tr.t("Back to setup"));
         nspPanel.setVisibility(View.VISIBLE);
         showPicks();
-        detail.setText(Tr.f("Import from NSP files: choose your own Bayonetta 3 base game NSP, its update 1.2.0 NSP and "
-                + "the prod.keys dumped from your own Switch (Lockpick_RCM), from Internal storage or an SD card; "
-                + "title.keys only if the NSPs carry no tickets. Anything not chosen is looked for in Download, "
-                + "Documents, the switch folder and %1$s/dump. The import decrypts them with your keys and writes exefs "
-                + "and romfs into %2$s, where Start setup then finds them: about 15 GB of free space there (the NSP "
-                + "files can be deleted afterwards). Keep this screen open; if it stops, Import again carries on.",
-                DataCheck.TITLE, NspImport.out(this).getAbsolutePath()));
+        boolean busy = imp != null && (imp.running || imp.error != null || imp.ok);
+        weights(busy ? 1f : 3f, busy ? 1.4f : 1f);  // before a run the rows matter, during one the log
+        detail.setText(Tr.f("Choose your base game NSP, its update NSP and your prod.keys (any storage), then Import "
+                + "NSP. It writes exefs and romfs into %1$s (about 15 GB free needed); Start setup then uses them. Keep "
+                + "this screen open: if it stops, Import NSP carries on.", NspImport.out(this).getAbsolutePath()));
         if (imp == null) {
-            status.setText(Tr.t("Ready · Import looks for the files"));
+            status.setText(Tr.t("Ready · tap Import NSP below"));
             status.setTextColor(Ui.TEXT);
             bar.setIndeterminate(false);
             bar.setProgress(0);
@@ -269,6 +285,7 @@ public final class SetupActivity extends Activity {
         }
         nspButton.setText(Tr.t("From NSP files"));
         nspPanel.setVisibility(View.GONE);
+        weights(1f, 1f);
         nspButton.setAlpha(setup != null && setup.running ? 0.55f : 1f);
         String problem = Setup.dumpProblem(this);
         String where = Setup.where(this);

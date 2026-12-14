@@ -213,9 +213,7 @@ final class NspImport {
         } else if (p.update == null) {
             p.problem = Tr.t("the 1.2.0 update NSP was not found: the game needs update 1.2.0 (put its .nsp beside the "
                     + "base game's).");
-        } else if (p.update.version >= 0 && !p.update.versionName().equals("1.2.0")) {
-            p.problem = Tr.f("the update NSP is version %s; this game needs exactly 1.2.0.", p.update.versionName());
-        }
+        }  // which update it is shows in its ExeFS: the setup's own check (b3_dump.py) asks for 1.2.0 there
         return p;
     }
 

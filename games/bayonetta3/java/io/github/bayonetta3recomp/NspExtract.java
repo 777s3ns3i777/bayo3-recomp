@@ -534,7 +534,7 @@ final class NspExtract {
 
         String versionName() {
             if (version < 0) return "?";
-            return String.format(Locale.ROOT, "%d.%d.%d", version >>> 26 & 0x3f, version >>> 20 & 0x3f, version >>> 16 & 0xf);
+            return "v" + version;  // the title version (v131072...), as in NSP names; the 1.2.0 in menus is elsewhere
         }
 
         @Override public void close() {
