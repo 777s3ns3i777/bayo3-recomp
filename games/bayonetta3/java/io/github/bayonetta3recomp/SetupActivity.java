@@ -29,6 +29,12 @@ public final class SetupActivity extends Activity {
     private NspImport imp;        // the NSP import (NspImport.java), shown instead of the setup while nspMode
     private boolean nspMode;
     private TextView nspButton;
+    // Setup.dumpProblem / dumpFolder look across the storages for the extraction: seconds on a full SD card, so on
+    // their own thread (checkDump), the result kept here for show(), which runs on every log line.
+    private String problem, dumpAt;
+    private boolean problemKnown, checking;
+    private NspSecondScreen screen2;  // the file choices on a second screen, when the device has one
+    private boolean screen2Tried;
     private LinearLayout nspPanel;
     private ScrollView top;  // the text and the NSP rows: scrolls, so the buttons below always stay on screen
     private final java.util.Map<String, TextView> nspValues = new java.util.HashMap<>();
@@ -105,6 +111,8 @@ public final class SetupActivity extends Activity {
         super.onResume();
         setup = Setup.current();
         if (setup != null) setup.listen(() -> ui.post(this::show));
+        problemKnown = false;
+        checkDump();
         imp = NspImport.current();
         if (imp != null) {
             imp.listen(() -> ui.post(this::show));
@@ -117,6 +125,7 @@ public final class SetupActivity extends Activity {
         super.onPause();
         if (setup != null) setup.listen(null);
         if (imp != null) imp.listen(null);
+        closeScreen2();
     }
 
     // One line of the import screen: what, the file in use, Choose (FilePicker, any storage) and Clear.
@@ -167,6 +176,40 @@ public final class SetupActivity extends Activity {
         }
     }
 
+    private void checkDump() {
+        if (checking) return;
+        checking = true;
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            String p = null, at = null;
+            try {
+                p = Setup.dumpProblem(app);
+                if (p == null) at = Setup.dumpFolder(app).getPath();
+            } catch (Throwable t) {
+                p = String.valueOf(t.getMessage());
+            }
+            final String fp = p, fat = at;
+            ui.post(() -> {
+                problem = fp;
+                dumpAt = fat;
+                problemKnown = true;
+                checking = false;
+                show();
+            });
+        }, "b3-dump-check").start();
+    }
+
+    private void closeScreen2() {
+        if (screen2 != null) {
+            try {
+                screen2.dismiss();
+            } catch (Exception ignored) {
+            }
+            screen2 = null;
+        }
+        screen2Tried = false;
+    }
+
     private void back() {
         if (nspMode) {
             nspMode = false;
@@ -182,6 +225,8 @@ public final class SetupActivity extends Activity {
         if (imp != null && imp.ok) {  // the dump is in place: back to the setup, which now finds it
             nspMode = false;
             imp = null;
+            problemKnown = false;
+            checkDump();
             show();
             return;
         }
@@ -204,13 +249,34 @@ public final class SetupActivity extends Activity {
 
     private void showNsp() {
         nspButton.setText(Tr.t("Back to setup"));
+        if (!screen2Tried) {
+            screen2Tried = true;
+            screen2 = NspSecondScreen.open(this, this::show);
+        }
+        boolean busy = imp != null && (imp.running || imp.error != null || imp.ok);
+        if (screen2 != null) {
+            screen2.lock(imp != null && imp.running);
+            nspPanel.setVisibility(View.GONE);
+            weights(0.6f, 2f);  // the rows are on the second screen: the log gets the room
+            StringBuilder b = new StringBuilder(Tr.t("Your choices (change them on the second screen):"));
+            String[][] rows = {{NspImport.BASE, "Base game"}, {NspImport.UPDATE, "Update"}, {NspImport.KEYS, "prod.keys"},
+                    {NspImport.TITLE_KEYS, "title.keys"}};
+            for (String[] r : rows) {
+                File f = NspImport.chosen(this, r[0]);
+                b.append("\n• ").append(Tr.t(r[1])).append(": ")
+                        .append(f != null ? f.getName() : Tr.t("looked for automatically"));
+            }
+            b.append("\n").append(Tr.f("Import NSP writes exefs and romfs into %s (about 15 GB free needed). Keep "
+                    + "this screen open.", NspImport.out(this).getAbsolutePath()));
+            detail.setText(b);
+        } else {
         nspPanel.setVisibility(View.VISIBLE);
         showPicks();
-        boolean busy = imp != null && (imp.running || imp.error != null || imp.ok);
         weights(busy ? 1f : 3f, busy ? 1.4f : 1f);  // before a run the rows matter, during one the log
         detail.setText(Tr.f("Choose your base game NSP, its update NSP and your prod.keys (any storage), then Import "
                 + "NSP. It writes exefs and romfs into %1$s (about 15 GB free needed); Start setup then uses them. Keep "
                 + "this screen open: if it stops, Import NSP carries on.", NspImport.out(this).getAbsolutePath()));
+        }
         if (imp == null) {
             status.setText(Tr.t("Ready · tap Import NSP below"));
             status.setTextColor(Ui.TEXT);
@@ -265,8 +331,9 @@ public final class SetupActivity extends Activity {
             finish();
             return;
         }
-        String problem = Setup.dumpProblem(this);
-        if (problem != null) {
+        if (!problemKnown || problem != null) {  // still looking, or nothing found yet: look again
+            problemKnown = false;
+            checkDump();
             show();
             return;
         }
@@ -285,9 +352,9 @@ public final class SetupActivity extends Activity {
         }
         nspButton.setText(Tr.t("From NSP files"));
         nspPanel.setVisibility(View.GONE);
+        if (screen2 != null || screen2Tried) closeScreen2();
         weights(1f, 1f);
         nspButton.setAlpha(setup != null && setup.running ? 0.55f : 1f);
-        String problem = Setup.dumpProblem(this);
         String where = Setup.where(this);
         detail.setText(Tr.f("Copy the exefs and romfs folders you extracted from your own Bayonetta 3 (update 1.2.0) "
                 + "with your emulator to the phone: %1$s/dump, or anywhere in Download or Documents, on %2$s (the setup "
@@ -300,13 +367,18 @@ public final class SetupActivity extends Activity {
                 + "phone.\n\nFaster: a computer that has set the game up builds it for the phone in a few minutes and "
                 + "copies it over USB (the desktop launcher's Send to my phone).", DataCheck.TITLE, where));
         if (setup == null) {
-            status.setText(problem == null ? Tr.f("Ready to start · game files found in %s", Setup.dumpFolder(this))
-                    : Tr.f("Not yet: %s", problem));
-            status.setTextColor(problem == null ? Ui.TEXT : Ui.RED);
+            if (!problemKnown) {
+                status.setText(Tr.t("Looking for the game files…"));
+                status.setTextColor(Ui.TEXT);
+            } else {
+                status.setText(problem == null ? Tr.f("Ready to start · game files found in %s", dumpAt)
+                        : Tr.f("Not yet: %s", problem));
+                status.setTextColor(problem == null ? Ui.TEXT : Ui.RED);
+            }
             bar.setProgress(0);
             log.setText("");
             action.setText(Tr.t("Start setup"));
-            action.setAlpha(problem == null ? 1f : 0.55f);
+            action.setAlpha(problemKnown && problem == null ? 1f : 0.55f);
             return;
         }
         synchronized (setup) {

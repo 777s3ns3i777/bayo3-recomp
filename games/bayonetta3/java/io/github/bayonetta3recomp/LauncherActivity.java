@@ -1127,11 +1127,32 @@ public final class LauncherActivity extends Activity {
                 || (Setup.current() != null && Setup.current().running));
     }
 
+    private boolean startChecking;
+
     private void startGame() {
-        if (cfg == null) return;
-        // The same check as at launch, with the free space when this starts a setup.
-        DeviceCheck.Result r = DeviceCheck.run(this, gpu, needsSetup());
-        if (!r.ok() && !tried(r)) {
+        if (cfg == null || startChecking) return;
+        // The same check as at launch, with the free space when this starts a setup. Off the UI thread: with a setup
+        // ahead it looks for the extracted game across the storages and adds up its size (seconds on a full SD card,
+        // which Android takes for a hang).
+        startChecking = true;
+        final boolean setupAhead = needsSetup();
+        final String g = gpu;
+        new Thread(() -> {
+            DeviceCheck.Result r = null;
+            try {
+                r = DeviceCheck.run(this, g, setupAhead);
+            } catch (Throwable ignored) {
+            }
+            final DeviceCheck.Result checked = r;
+            ui.post(() -> {
+                startChecking = false;
+                if (!isFinishing()) startGameChecked(checked);
+            });
+        }, "b3-start-check").start();
+    }
+
+    private void startGameChecked(DeviceCheck.Result r) {
+        if (r != null && !r.ok() && !tried(r)) {
             specDialog(r, this::startGame);
             return;
         }
