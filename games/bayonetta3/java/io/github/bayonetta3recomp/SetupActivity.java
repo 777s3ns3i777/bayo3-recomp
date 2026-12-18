@@ -58,8 +58,8 @@ public final class SetupActivity extends Activity {
         nspPanel = new LinearLayout(this);
         nspPanel.setOrientation(LinearLayout.VERTICAL);
         nspPanel.setPadding(0, 0, 0, dp(10));
-        nspRow(NspImport.BASE, Tr.t("Base game"), new String[] {".nsp"});
-        nspRow(NspImport.UPDATE, Tr.t("Update 1.2.0"), new String[] {".nsp"});
+        nspRow(NspImport.BASE, Tr.t("Base game"), new String[] {".nsp", ".xci"});
+        nspRow(NspImport.UPDATE, Tr.t("Update 1.2.0"), new String[] {".nsp", ".xci"});
         nspRow(NspImport.KEYS, Tr.t("prod.keys"), new String[] {".keys", ".txt"});
         nspRow(NspImport.TITLE_KEYS, Tr.t("title.keys (if needed)"), new String[] {".keys", ".txt"});
         nspPanel.setVisibility(View.GONE);
@@ -86,7 +86,7 @@ public final class SetupActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.END);
         row.setPadding(0, dp(12), 0, 0);
-        nspButton = Ui.button(this, Tr.t("From NSP files"), false);
+        nspButton = Ui.button(this, Tr.t("From NSP / XCI files"), false);
         nspButton.setOnClickListener(v -> {
             nspMode = !nspMode;
             show();
@@ -273,7 +273,7 @@ public final class SetupActivity extends Activity {
         nspPanel.setVisibility(View.VISIBLE);
         showPicks();
         weights(busy ? 1f : 3f, busy ? 1.4f : 1f);  // before a run the rows matter, during one the log
-        detail.setText(Tr.f("Choose your base game NSP, its update NSP and your prod.keys (any storage), then Import "
+        detail.setText(Tr.f("Choose your base game (NSP or XCI), its update (NSP, or the XCI if it carries one) and your prod.keys (any storage), then Import "
                 + "NSP. It writes exefs and romfs into %1$s (about 15 GB free needed); Start setup then uses them. Keep "
                 + "this screen open: if it stops, Import NSP carries on.", NspImport.out(this).getAbsolutePath()));
         }
@@ -350,7 +350,7 @@ public final class SetupActivity extends Activity {
             showNsp();
             return;
         }
-        nspButton.setText(Tr.t("From NSP files"));
+        nspButton.setText(Tr.t("From NSP / XCI files"));
         nspPanel.setVisibility(View.GONE);
         if (screen2 != null || screen2Tried) closeScreen2();
         weights(1f, 1f);

@@ -123,7 +123,7 @@ final class NspImport {
         for (File k : kids) {
             String n = k.getName().toLowerCase(Locale.ROOT);
             if (k.isFile()) {
-                if (n.endsWith(".nsp") && !f.nsps.contains(k)) f.nsps.add(k);
+                if ((n.endsWith(".nsp") || n.endsWith(".xci")) && !f.nsps.contains(k)) f.nsps.add(k);
                 else if ((n.equals("prod.keys") || n.equals("keys.txt")) && f.keys == null) f.keys = k;
                 else if (n.equals("title.keys") && f.titleKeys == null) f.titleKeys = k;
             }
@@ -175,46 +175,49 @@ final class NspImport {
         }
         p.notes.add(Tr.f("Keys: %s", f.keys.getAbsolutePath()));
         for (File nsp : f.nsps) {
-            NspExtract.Package pkg;
+            List<NspExtract.Package> pkgs;
             try {
-                pkg = NspExtract.inspect(nsp, k);
+                pkgs = NspExtract.inspectAll(nsp, k);  // an XCI can hold the base game and an update
             } catch (IOException e) {
                 String m = e.getMessage() == null ? "" : e.getMessage();
                 if (!m.contains("no Bayonetta 3 program")) p.notes.add(nsp.getName() + ": " + m);
                 continue;
             }
-            if (pickedBase != null && !pkg.patch && !nsp.equals(pickedBase) && p.base == null) {
-                pkg.close();  // a base game picked by hand wins over others the search found
-                continue;
+            boolean hasBase = false, hasPatch = false;
+            for (NspExtract.Package pkg : pkgs) {
+                hasBase |= !pkg.patch;
+                hasPatch |= pkg.patch;
             }
-            if (nsp.equals(pickedBase) && pkg.patch)
-                p.notes.add(Tr.f("%s is an update, not the base game", nsp.getName()));
-            if (nsp.equals(pickedUpdate) && !pkg.patch)
-                p.notes.add(Tr.f("%s is the base game, not an update", nsp.getName()));
-            if (pickedUpdate != null && pkg.patch && !nsp.equals(pickedUpdate)) {
-                pkg.close();  // an update picked by hand wins over others the search found
-                continue;
-            }
-            p.notes.add(Tr.f("%s (%s):", nsp.getName(), pkg.patch ? Tr.t("update") : Tr.t("base game")));
-            p.notes.addAll(pkg.info);
-            if (!pkg.patch) {
-                if (p.base == null) {
-                    p.base = pkg;
-                    p.notes.add(Tr.f("Base game: %s", nsp.getAbsolutePath()));
+            p.notes.add(Tr.f("%s (%s):", nsp.getName(), hasBase && hasPatch ? Tr.t("base game and update")
+                    : hasPatch ? Tr.t("update") : Tr.t("base game")));
+            p.notes.addAll(pkgs.get(0).info);
+            if (nsp.equals(pickedBase) && !hasBase) p.notes.add(Tr.f("%s is an update, not the base game", nsp.getName()));
+            if (nsp.equals(pickedUpdate) && !hasPatch)
+                p.notes.add(Tr.f("%s holds no update (it is the base game)", nsp.getName()));
+            for (NspExtract.Package pkg : pkgs) {
+                if (!pkg.patch) {
+                    // a base game picked by hand wins over others the search found
+                    if (p.base == null && (pickedBase == null || nsp.equals(pickedBase))) {
+                        p.base = pkg;
+                        p.notes.add(Tr.f("Base game: %s", nsp.getAbsolutePath()));
+                    } else pkg.close();
+                } else if (pickedUpdate != null && !nsp.equals(pickedUpdate)) {
+                    pkg.close();  // an update picked by hand wins over others (an XCI's own included)
+                } else if (p.update == null || pkg.version > p.update.version) {
+                    if (p.update != null) p.update.close();
+                    p.update = pkg;
                 } else pkg.close();
-            } else if (p.update == null || pkg.version > p.update.version) {
-                if (p.update != null) p.update.close();
-                p.update = pkg;
-            } else pkg.close();
+            }
         }
         if (p.update != null)
             p.notes.add(Tr.f("Update %s: %s", p.update.versionName(), p.update.file.getAbsolutePath()));
         if (p.base == null) {
-            p.problem = f.nsps.isEmpty() ? Tr.t("no .nsp files found: choose the base game NSP with Choose.")
-                    : Tr.t("no Bayonetta 3 base game NSP among the .nsp files found (the update alone is not enough).");
+            p.problem = f.nsps.isEmpty() ? Tr.t("no .nsp or .xci files found: choose the base game with Choose.")
+                    : Tr.t("no Bayonetta 3 base game among the .nsp and .xci files found (an update alone is not "
+                    + "enough).");
         } else if (p.update == null) {
-            p.problem = Tr.t("the 1.2.0 update NSP was not found: the game needs update 1.2.0 (put its .nsp beside the "
-                    + "base game's).");
+            p.problem = Tr.t("no update found: the game needs update 1.2.0. Choose its NSP (or an XCI that has it) "
+                    + "next to Update.");
         }  // which update it is shows in its ExeFS: the setup's own check (b3_dump.py) asks for 1.2.0 there
         return p;
     }

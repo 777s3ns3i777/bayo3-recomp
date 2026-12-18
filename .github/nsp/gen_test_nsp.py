@@ -312,3 +312,44 @@ upd_prog = nca(0, TITLE, [(pfs_fs(0x200, len(pu)), R(0x200) + pu), (ufs, b'')], 
 write_tree(out / 'expect/update/exefs', upd_exe)
 write_tree(out / 'expect/update/romfs', upd_files)
 print('ok')
+
+# --- XCI: the cartridge layout (root HFS0 > secure HFS0 > NCAs; key-area NCAs, no tickets) ---
+
+
+def hfs0(files):
+    names = b''
+    entries = b''
+    data = b''
+    for n, d in files:
+        entries += struct.pack('<QQII', len(data), len(d), len(names), 0x200) + b'\0' * 8 + R(32)
+        names += n.encode() + b'\0'
+        data += d
+    names = pad(names, 0x20)
+    return b'HFS0' + struct.pack('<III', len(files), len(names), 0) + entries + names + data
+
+
+def xci(secure_files, key_area_in_front=False):
+    secure = hfs0(secure_files)
+    root = hfs0([('update', hfs0([])), ('normal', hfs0([])), ('secure', secure)])
+    root_off = 0xF000
+    hdr = bytearray(0x200)
+    hdr[0x100:0x104] = b'HEAD'
+    struct.pack_into('<QQ', hdr, 0x130, root_off, 0x10 + 3 * 0x40 + 0x20)
+    img = bytes(hdr) + b'\0' * (root_off - len(hdr)) + root
+    return (R(0x1000) + img) if key_area_in_front else img
+
+
+pe2 = pfs0(base_exe)
+base_prog_ka = nca(0, TITLE, [(pfs_fs(0x200, len(pe2)), R(0x200) + pe2), (ivfc_fs(LVL, len(base_rom)), base_section)],
+                   tk_b)          # no rights ID: the key area holds the key (cartridge NCAs)
+ufs2 = ivfc_fs(LVU, len(upd_rom))
+ufs2[4] = 4
+ufs2[0x100:0x140] = ufs[0x100:0x140]
+upd_prog_ka = nca(0, TITLE, [(pfs_fs(0x200, len(pu)), R(0x200) + pu), (ufs2, b'')], tk_u, None,
+                  prepared={1: build_patch_section})
+secure = [('aaaa.nca', base_prog_ka), ('bbbb.cnmt.nca', meta(TITLE, 0)),
+          ('cccc.nca', upd_prog_ka), ('dddd.cnmt.nca', meta(TITLE | 0x800, (1 << 26) | (2 << 20)))]
+(out / 'game.xci').write_bytes(xci(secure))                          # base game + update on one cartridge
+(out / 'game_keyarea.xci').write_bytes(xci(secure, True))            # the same, key area in front
+(out / 'base_only.xci').write_bytes(xci(secure[:2]))                 # base game only (the update from update.nsp)
+print('xci ok')

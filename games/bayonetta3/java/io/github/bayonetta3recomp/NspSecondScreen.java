@@ -28,8 +28,8 @@ final class NspSecondScreen extends Presentation {
     interface Changed { void changed(); }
 
     private static final String[][] ROWS = {
-            {NspImport.BASE, "Base game", ".nsp"},
-            {NspImport.UPDATE, "Update 1.2.0", ".nsp"},
+            {NspImport.BASE, "Base game", ".nsp .xci"},
+            {NspImport.UPDATE, "Update 1.2.0", ".nsp .xci"},
             {NspImport.KEYS, "prod.keys", ".keys .txt"},
             {NspImport.TITLE_KEYS, "title.keys (if needed)", ".keys .txt"},
     };
@@ -97,9 +97,9 @@ final class NspSecondScreen extends Presentation {
         body.setTag(null);
         body.removeAllViews();
         Context c = getContext();
-        body.addView(Ui.text(c, Tr.t("Bayonetta 3 · NSP files"), 20, Ui.TEXT, true));
+        body.addView(Ui.text(c, Tr.t("Bayonetta 3 · NSP / XCI files"), 20, Ui.TEXT, true));
         TextView hint = Ui.text(c, locked ? Tr.t("Importing: the files stay as chosen until it ends.")
-                : Tr.t("Choose your own base game NSP, its update NSP and your prod.keys, from any storage. Not chosen: "
+                : Tr.t("Choose your own base game (NSP or XCI), its update (NSP, or the XCI if it carries it) and your prod.keys, from any storage. Not chosen: "
                 + "looked for in Download, Documents and the switch folder. Then Import NSP on the main screen."),
                 13, Ui.MUTED, false);
         hint.setPadding(0, dp(6), 0, dp(12));

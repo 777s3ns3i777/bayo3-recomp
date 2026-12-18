@@ -83,7 +83,10 @@ jobs:
           javac -d "$RUNNER_TEMP/t" games/bayonetta3/java/io/github/bayonetta3recomp/NspExtract.java \
             .github/nsp/test/io/github/bayonetta3recomp/NspTest.java
           java -cp "$RUNNER_TEMP/t" io.github.bayonetta3recomp.NspTest "$RUNNER_TEMP/nsp"
-          diff -r "$RUNNER_TEMP/nsp/expect" "$RUNNER_TEMP/nsp/got"
+          diff -r "$RUNNER_TEMP/nsp/expect/base" "$RUNNER_TEMP/nsp/got/base"
+          for d in update game.xci game_keyarea.xci mixed; do
+            diff -r "$RUNNER_TEMP/nsp/expect/update" "$RUNNER_TEMP/nsp/got/$d"
+          done
 
       - name: Build
         if: steps.up.outputs.skip != '1'

@@ -537,14 +537,22 @@ final class NspExtract {
 
     // ---- packages ----
 
+    // One file can hold the base game and an update (an XCI from a cartridge that came with one): a Package each, over
+    // the same open file, which closes with the last of them.
+    static final class Shared {
+        final FileSource src;
+        int refs;
+        Shared(FileSource src) { this.src = src; }
+    }
+
     static final class Package implements Closeable {
         final File file;
-        FileSource src;
+        Shared shared;
         Nca program;
         boolean patch;
         long version = -1;
-        final Map<String, byte[]> tickets = new HashMap<>();
         final List<String> info = new ArrayList<>();  // what is inside, for the log
+        private boolean closed;
 
         Package(File f) { file = f; }
 
@@ -554,35 +562,94 @@ final class NspExtract {
         }
 
         @Override public void close() {
+            if (closed || shared == null) return;
+            closed = true;
+            if (--shared.refs > 0) return;
             try {
-                if (src != null) src.close();
+                shared.src.close();
             } catch (IOException ignored) {
             }
         }
     }
 
-    // The NSP's Bayonetta 3 program NCA (base or update) and version; the keys are checked on the way.
-    static Package inspect(File nsp, Keys k) throws IOException {
-        Package p = new Package(nsp);
+    // ---- XCI (cartridge image): the NCAs are in the root HFS0's "secure" partition ----
+
+    // HFS0: like PFS0 with 0x40-byte entries (a hash each).
+    static List<Entry> hfs0(Source s, long base) throws IOException {
+        byte[] h = read(s, base, 16);
+        if (h[0] != 'H' || h[1] != 'F' || h[2] != 'S' || h[3] != '0') throw new IOException("not an HFS0 partition");
+        int count = (int) u32(h, 4), strSize = (int) u32(h, 8);
+        if (count < 0 || count > 10000 || strSize < 0 || strSize > (1 << 20)) throw new IOException("bad HFS0 header");
+        byte[] t = read(s, base + 16, count * 0x40 + strSize);
+        long data = base + 16 + count * 0x40L + strSize;
+        List<Entry> out = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            int e = i * 0x40;
+            int so = count * 0x40 + (int) u32(t, e + 16);
+            int end = so;
+            while (end < t.length && t[end] != 0) end++;
+            out.add(new Entry(new String(t, so, end - so, StandardCharsets.UTF_8), data + u64(t, e), u64(t, e + 8)));
+        }
+        return out;
+    }
+
+    // The XCI header ("HEAD" at 0x100, or at 0x1100 in a dump that keeps the 0x1000-byte key area in front), else -1.
+    static long xciHeader(Source s, long length) throws IOException {
+        for (long at : new long[] {0, 0x1000}) {
+            if (length < at + 0x200) continue;
+            byte[] m = read(s, at + 0x100, 4);
+            if (m[0] == 'H' && m[1] == 'E' && m[2] == 'A' && m[3] == 'D') return at;
+        }
+        return -1;
+    }
+
+    static List<Entry> xciSecure(Source s, long hdr, String name) throws IOException {
+        byte[] h = read(s, hdr, 0x200);
+        long root = hdr + u64(h, 0x130);
+        // the root partition's offsets count from the XCI header's start, also in dumps with the key area in front
+        for (Entry e : hfs0(s, root)) if (e.name.equals("secure")) return hfs0(s, e.offset);
+        throw new IOException(name + " has no secure partition (a damaged or trimmed-too-far XCI)");
+    }
+
+    // The file's Bayonetta 3 program NCAs (base game, update or both) with their versions; the keys are checked on
+    // the way. NSP, NSZ-free; or XCI.
+    static List<Package> inspectAll(File f, Keys k) throws IOException {
+        FileSource src = new FileSource(f);
+        Shared shared = new Shared(src);
+        List<Package> out = new ArrayList<>();
         try {
-            p.src = new FileSource(nsp);
-            List<Entry> entries = pfs0(p.src, 0);
+            String fn = f.getName();
+            String lower = fn.toLowerCase(Locale.ROOT);
+            if (lower.endsWith(".nsz") || lower.endsWith(".xcz"))
+                throw new IOException(fn + " is compressed (NSZ/XCZ): decompress it to NSP or XCI first");
+            long xci = xciHeader(src, src.length);
+            List<Entry> entries;
+            if (xci >= 0) {
+                entries = xciSecure(src, xci, fn);
+            } else {
+                entries = pfs0(src, 0);
+            }
             long need = 0;
             for (Entry e : entries) need = Math.max(need, e.offset + e.size);
-            if (need > p.src.length)
+            if (need > src.length)
                 throw new IOException(String.format(Locale.ROOT, "%s is incomplete: it is %s, its contents need %s "
-                        + "(the copy stopped early, or the dump is damaged)", nsp.getName(), gb(p.src.length), gb(need)));
+                        + "(the copy stopped early, or the dump is damaged)", fn, gb(src.length), gb(need)));
+            Map<String, byte[]> tickets = new HashMap<>();
             for (Entry e : entries) {
                 String n = e.name.toLowerCase(Locale.ROOT);
-                if (n.endsWith(".tik")) ticket(p.src, e, p.tickets);
-                if (n.endsWith(".ncz")) throw new IOException(nsp.getName() + " is compressed (NSZ): decompress it to "
-                        + "NSP first");
+                if (n.endsWith(".tik")) ticket(src, e, tickets);
+                if (n.endsWith(".ncz")) throw new IOException(fn + " is compressed (NSZ/XCZ): decompress it first");
             }
+            Nca base = null, patch = null;
+            long baseVer = -1, patchVer = -1;
+            List<String> info = new ArrayList<>();
+            info.add(xci >= 0 ? String.format(Locale.ROOT, "  XCI, secure partition: %d files%s", entries.size(),
+                    xci > 0 ? " (key area in front)" : "") : "  NSP: " + entries.size() + " files");
             for (Entry e : entries) {
                 String n = e.name.toLowerCase(Locale.ROOT);
                 if (!n.endsWith(".nca")) continue;
-                Nca c = new Nca(p.src, e.offset, e.name);
-                c.open(k, p.tickets);
+                Nca c = new Nca(src, e.offset, e.name);
+                c.open(k, tickets);
                 StringBuilder d = new StringBuilder(String.format(Locale.ROOT, "  %s: type %d, id %016x, %s",
                         e.name, c.contentType, c.programId, gb(e.size)));
                 long declared = u64(c.hdr, 0x208);
@@ -593,22 +660,24 @@ final class NspExtract {
                             gb(c.end[i] - c.start[i])));
                     if (c.end[i] > e.size)
                         throw new IOException(String.format(Locale.ROOT, "%s in %s is cut short: section %d ends at %s "
-                                + "but the NCA is %s (the NSP is damaged or was made by a tool that trims it)", e.name,
-                                nsp.getName(), i, gb(c.end[i]), gb(e.size)));
+                                + "but the NCA is %s (the file is damaged or was made by a tool that trims it)", e.name,
+                                fn, i, gb(c.end[i]), gb(e.size)));
                 }
                 if (c.isPatch()) d.append(" (patch)");
-                p.info.add(d.toString());
+                info.add(d.toString());
                 if (c.contentType == 0 && (c.programId & ~0x800L) == TITLE_ID) {
-                    c.unlock(k, p.tickets);
-                    p.program = c;
-                    p.patch = c.isPatch();
+                    c.unlock(k, tickets);
+                    if (c.isPatch()) {
+                        if (patch == null) patch = c;
+                    } else if (base == null) base = c;
                 } else if (c.contentType == 1 && (c.programId & ~0x800L) == TITLE_ID) {
                     try {
-                        c.unlock(k, p.tickets);
+                        c.unlock(k, tickets);
                         for (Entry m : c.partition(0)) {
                             if (m.name.endsWith(".cnmt")) {
                                 byte[] b = read(c.section(0), m.offset, 12);
-                                p.version = u32(b, 8);
+                                if ((c.programId & 0x800L) != 0) patchVer = Math.max(patchVer, u32(b, 8));
+                                else baseVer = u32(b, 8);
                                 break;
                             }
                         }
@@ -616,13 +685,32 @@ final class NspExtract {
                     }
                 }
             }
-            if (p.program == null) throw new IOException(nsp.getName() + " holds no Bayonetta 3 program (another game, "
-                    + "or DLC)");
-            return p;
+            if (base == null && patch == null)
+                throw new IOException(fn + " holds no Bayonetta 3 program (another game, or DLC)");
+            for (Nca c : new Nca[] {base, patch}) {
+                if (c == null) continue;
+                Package p = new Package(f);
+                p.shared = shared;
+                shared.refs++;
+                p.program = c;
+                p.patch = c == patch;
+                p.version = c == patch ? patchVer : baseVer;
+                p.info.addAll(info);
+                out.add(p);
+            }
+            return out;
         } catch (IOException e) {
-            p.close();
+            for (Package p : out) p.close();
+            if (shared.refs == 0 || out.isEmpty()) src.close();
             throw e;
         }
+    }
+
+    // The file's first Bayonetta 3 program: the base game if it holds one (the tests and a single-content NSP).
+    static Package inspect(File f, Keys k) throws IOException {
+        List<Package> all = inspectAll(f, k);
+        for (int i = 1; i < all.size(); i++) all.get(i).close();
+        return all.get(0);
     }
 
     // ---- extraction ----
