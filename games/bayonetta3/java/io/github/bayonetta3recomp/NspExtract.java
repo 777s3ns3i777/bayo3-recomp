@@ -174,10 +174,25 @@ final class NspExtract {
         return b;
     }
 
+    static String gb(long n) {
+        return n >= (1L << 30) ? String.format(Locale.ROOT, "%.2f GB", n / 1073741824.0)
+                : String.format(Locale.ROOT, "%.1f MB", n / 1048576.0);
+    }
+
     static final class FileSource implements Source, Closeable {
         final RandomAccessFile raf;
-        FileSource(File f) throws IOException { raf = new RandomAccessFile(f, "r"); }
+        final String name;
+        final long length;
+        FileSource(File f) throws IOException {
+            raf = new RandomAccessFile(f, "r");
+            name = f.getName();
+            length = raf.length();
+        }
         @Override public synchronized void read(long off, byte[] b, int o, int n) throws IOException {
+            if (off < 0 || off + n > length)
+                throw new IOException(String.format(Locale.ROOT, "%s is %s long, but a read at offset %d needs %s: the "
+                        + "file is incomplete or damaged (copy it again, or dump it again)", name, gb(length), off,
+                        gb(off + n)));
             raf.seek(off);
             raf.readFully(b, o, n);
         }
@@ -529,6 +544,7 @@ final class NspExtract {
         boolean patch;
         long version = -1;
         final Map<String, byte[]> tickets = new HashMap<>();
+        final List<String> info = new ArrayList<>();  // what is inside, for the log
 
         Package(File f) { file = f; }
 
@@ -551,6 +567,11 @@ final class NspExtract {
         try {
             p.src = new FileSource(nsp);
             List<Entry> entries = pfs0(p.src, 0);
+            long need = 0;
+            for (Entry e : entries) need = Math.max(need, e.offset + e.size);
+            if (need > p.src.length)
+                throw new IOException(String.format(Locale.ROOT, "%s is incomplete: it is %s, its contents need %s "
+                        + "(the copy stopped early, or the dump is damaged)", nsp.getName(), gb(p.src.length), gb(need)));
             for (Entry e : entries) {
                 String n = e.name.toLowerCase(Locale.ROOT);
                 if (n.endsWith(".tik")) ticket(p.src, e, p.tickets);
@@ -562,6 +583,21 @@ final class NspExtract {
                 if (!n.endsWith(".nca")) continue;
                 Nca c = new Nca(p.src, e.offset, e.name);
                 c.open(k, p.tickets);
+                StringBuilder d = new StringBuilder(String.format(Locale.ROOT, "  %s: type %d, id %016x, %s",
+                        e.name, c.contentType, c.programId, gb(e.size)));
+                long declared = u64(c.hdr, 0x208);
+                if (declared != e.size) d.append(String.format(Locale.ROOT, " (header says %s)", gb(declared)));
+                for (int i = 0; i < 4; i++) {
+                    if (!c.present(i)) continue;
+                    d.append(String.format(Locale.ROOT, "; s%d fs%d enc%d %s", i, c.fsType(i), c.encType(i),
+                            gb(c.end[i] - c.start[i])));
+                    if (c.end[i] > e.size)
+                        throw new IOException(String.format(Locale.ROOT, "%s in %s is cut short: section %d ends at %s "
+                                + "but the NCA is %s (the NSP is damaged or was made by a tool that trims it)", e.name,
+                                nsp.getName(), i, gb(c.end[i]), gb(e.size)));
+                }
+                if (c.isPatch()) d.append(" (patch)");
+                p.info.add(d.toString());
                 if (c.contentType == 0 && (c.programId & ~0x800L) == TITLE_ID) {
                     c.unlock(k, p.tickets);
                     p.program = c;

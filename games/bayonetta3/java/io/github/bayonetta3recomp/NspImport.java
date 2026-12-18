@@ -195,6 +195,8 @@ final class NspImport {
                 pkg.close();  // an update picked by hand wins over others the search found
                 continue;
             }
+            p.notes.add(Tr.f("%s (%s):", nsp.getName(), pkg.patch ? Tr.t("update") : Tr.t("base game")));
+            p.notes.addAll(pkg.info);
             if (!pkg.patch) {
                 if (p.base == null) {
                     p.base = pkg;
@@ -272,7 +274,11 @@ final class NspImport {
             synchronized (this) {
                 error = e.getMessage() != null ? e.getMessage() : e.toString();
             }
-            log("ERROR: " + error);
+            log("ERROR: " + e);
+            for (StackTraceElement t : e.getStackTrace()) {  // where, for a report
+                if (!t.getClassName().startsWith("io.github.bayonetta3recomp")) continue;
+                log("  at " + t.getClassName().substring(26) + "." + t.getMethodName() + ":" + t.getLineNumber());
+            }
         } finally {
             if (p != null) p.close();
             synchronized (this) { running = false; }
